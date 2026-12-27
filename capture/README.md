@@ -82,6 +82,7 @@ Puis, sur le PC dont l'adresse a été configurée, depuis ce dossier :
 | [`firmware/sniffer/`](firmware/sniffer/README.md) | le firmware du Pico : configuration, commandes de la console, conception |
 | `tools/` | les outils côté PC, ci-dessous |
 | `docs/` | le plan et les relevés, ci-dessous |
+| [`materiel/support/`](materiel/support/README.md) | le support imprimé en 3D qui tient le Pico et ses connecteurs à la place de l'écran |
 
 ### Documentation
 
@@ -123,6 +124,6 @@ Dépendances Python : `numpy`, `Pillow`, `pyserial` et `tkinter`. `sonde.sh` dem
 | 2 · Capture | ✅ 26/09/2026 — 108 233 images en 30 minutes, sans une erreur |
 | 3 · Émission réseau | ✅ 26/09/2026 — le jeu s'affiche sur le PC |
 | 4 · Latence et robustesse | ✅ 26/09/2026 — émission pipelinée, reconnexion WiFi automatique |
-| 5 · Intégration : boîtier, antenne, alimentation définitive | à venir |
+| 5 · Intégration : boîtier, antenne, alimentation définitive | en cours : [support imprimé](materiel/support/README.md) dessiné le 27/12/2026, à mesurer et à imprimer |
 
 Le détail des mesures est dans le [journal du firmware](firmware/sniffer/JOURNAL.md).
