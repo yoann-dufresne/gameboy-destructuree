@@ -224,9 +224,9 @@ Aujourd'hui, le réseau à rejoindre est écrit dans chaque firmware. Demain, ch
 qui il est à un **central**, dont le panneau montre qui est allumé et décide qui va avec qui. Les
 images continuent de passer en direct.
 
-**État au 28/12/2026 :** le format des messages est écrit et éprouvé sur PC
-([`appairage/`](appairage/)). Le central et les firmwares restent à écrire, et rien n'a tourné
-sur une carte.
+**État au 28/12/2026 :** le format des messages et le central, avec sa page, sont écrits et
+éprouvés sur PC avec des appareils simulés ([`appairage/`](appairage/)). Les firmwares restent à
+écrire, et rien n'a tourné sur une carte.
 
 ### 8.1 Qui émet, qui rejoint
 
