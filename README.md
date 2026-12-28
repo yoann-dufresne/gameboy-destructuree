@@ -17,7 +17,8 @@ documentation, et il sert à quelque chose en dehors de la Game Boy.
 | [`cartouche/`](cartouche/) | La cartouche dans une fente à part : un lecteur la lit à l'insertion et en envoie la copie en WiFi à une doublure branchée sur la console principale, qui tient le rôle de la cartouche. Les sauvegardes reviennent à la vraie cartouche. Plan écrit, rien de construit. |
 
 Les modules ne partagent que des protocoles réseau sur UDP : `PXL1` pour l'image ; `SON1`
-pour le son, `MAN1` pour la manette et `CAR1` pour la cartouche, proposés. Chacun s'éprouve
+pour le son, `MAN1` pour la manette et `CAR1` pour la cartouche, proposés ; `PAI1` pour savoir
+qui va avec qui, proposé aussi. Chacun s'éprouve
 seul : `capture` avec un écran virtuel sur PC, `ecran` avec un émetteur de test, `son` avec un
 haut-parleur virtuel et un émetteur de test, `manette` avec un récepteur et une fausse manette
 sur PC, `cartouche` avec un PC qui lit le lecteur ou envoie une ROM à la doublure.
@@ -42,6 +43,7 @@ Pico est attaché à WSL, sinon par le lecteur `RP2350` que voit Windows.
 |---|---|
 | [`reseau.md`](reseau.md) | Le réseau : un réseau par type de périphérique, émis par la console ; canaux, adresses, bus de la console, banc de coexistence. |
 | [`banc-reseau/`](banc-reseau/) | Le banc de coexistence de `reseau.md` : firmwares et outil de verdict pour éprouver les quatre radios de la console, le sniffer en point d'accès et le bus de la console. |
+| [`appairage/`](appairage/) | `PAI1`, les messages entre les appareils et le central qui les met en relation (`reseau.md`, §8) : le format, en C++ et en Python, et ses tests. |
 | [`achats.md`](achats.md) | La liste d'achats du 11/10/2026, tous modules confondus, pour leurs prochaines phases et le banc de coexistence. |
 | [`Spec_Gameboy_Pocket_Destructuree.md`](Spec_Gameboy_Pocket_Destructuree.md) | L'intention : une vraie console au centre, cinq modules, et ce qui a changé depuis la v1, qui plaçait un émulateur dans la cartouche. |
 | [`Spec_Video_Sniffer_et_Matrice_LED.md`](Spec_Video_Sniffer_et_Matrice_LED.md) | Le départ de la chaîne vidéo : l'image prise sur une vraie console plutôt que sur un émulateur. |

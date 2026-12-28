@@ -113,6 +113,10 @@ relié au PC le temps du réglage, puis une mesure de plus.
 Le verdict regarde surtout la capture : aucune tranche perdue faute de temps, et le temps
 d'émettre une tranche et ses copies, à comparer aux 3,8 ms qui séparent deux tranches.
 
+**Avec deux Pico seulement** : deux faux écrans, et la tête en troisième. Trois copies au lieu de
+quatre : assez pour l'image seule et un ou deux écrans par console ; à refaire à quatre avant d'en
+brancher quatre. Le verdict s'adapte au nombre d'écrans.
+
 ## R3 — le bus de la console
 
 **Câbler.** GP6 de toutes les cartes ensemble (SDA), GP7 ensemble (SCL), les masses

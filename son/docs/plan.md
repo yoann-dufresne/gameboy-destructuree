@@ -356,7 +356,7 @@ Seuls les éléments marqués ✅ sont écrits : les autres naîtront avec la ph
 | Le son de la console change | 🟡 | Rs de 10 kΩ ; T0.5 avant soudure, T1.2 Pico alimenté et éteint |
 | La console bourdonne d'elle-même | 🟡 | T0.4 le mesure d'abord ; on le documente, on ne le corrige pas |
 | Les radios de la console se gênent : le réseau son et le réseau image, à quelques centimètres | 🟡 | le banc R1 du [réseau](../../reseau.md) ; T4.4 dos à dos |
-| Plusieurs haut-parleurs dans une pièce font écho | 🟢 plus tard | [réseau](../../reseau.md) §8 |
+| Plusieurs haut-parleurs dans une pièce font écho | 🟢 plus tard | [réseau](../../reseau.md) §9 |
 | Dérive des horloges : un craquement toutes les quelques minutes | 🟢 certaine, et connue | rééchantillonnage piloté par le tampon (§6), T5.2 |
 | Griller le haut-parleur de Game Boy | 🟡 | gain minimal, plafond logiciel, T5.1 |
 | L'horloge pixel couplée dans le câble audio | 🟡 | câble et connecteur séparés, masse dédiée, filtre anti-repliement |

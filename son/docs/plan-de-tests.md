@@ -164,7 +164,7 @@ Récepteur de référence : `hautparleur_virtuel.py`, qui joue le flux et horoda
 | **T5.3** De bout en bout | Console → haut-parleur | à l'écoute, identique au casque de la console |
 | **T5.4** Son et image | Au démarrage, filmer à ≥ 120 img/s l'écran LED et le haut-parleur : l'arrêt du logo contre le « ding ». Même film sur la console seule, pour la référence | retard du son sur l'image relevé. Repère : un son en retard devient perceptible vers 125 ms (UIT-R BT.1359) |
 | **T5.5** Endurance | 6 heures, une journée d'exposition | aucun décrochage durable ; compteurs relevés |
-| **T5.6** Plusieurs haut-parleurs, *facultatif* | Si tu en construis plusieurs : deux, puis jusqu'à quatre, dans la même pièce | chacun joue sans perte. L'écart entre eux, s'il s'entend comme un écho, est noté : il se traitera plus tard ([réseau](../../reseau.md) §8) |
+| **T5.6** Plusieurs haut-parleurs, *facultatif* | Si tu en construis plusieurs : deux, puis jusqu'à quatre, dans la même pièce | chacun joue sans perte. L'écart entre eux, s'il s'entend comme un écho, est noté : il se traitera plus tard ([réseau](../../reseau.md) §9) |
 
 ---
 
