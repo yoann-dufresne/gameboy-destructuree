@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Le banc de coexistence, vu du PC : il règle les cartes, enregistre, et donne
-le verdict en clair (reseau.md §7, tests R1 à R3).
+le verdict en clair (reseau.md §7, tests R1 à R4).
 
     ./tools/banc.py ports                         # les cartes branchées, et qui elles sont
     ./tools/banc.py plan 3                        # points d'accès sur le plan à trois canaux
@@ -10,19 +10,22 @@ le verdict en clair (reseau.md §7, tests R1 à R3).
     ./tools/banc.py mesure --duree 600 --sortie r1-plan3.log
     ./tools/banc.py verdict r1-plan3.log
     ./tools/banc.py comparer r1-plan3.log r1-plan1.log
+    ./tools/banc.py gb chercher                   # R4 : une commande à la fausse Game Boy
+    ./tools/banc.py comparer r4-*.log             # R4 : tous les cas, contre la référence
     ./tools/banc.py simuler r1-bon --sortie /tmp/essai.log   # un enregistrement fabriqué
 
 `mesure` lit toutes les cartes Raspberry Pi branchées en USB, remet leurs
 compteurs à zéro, puis enregistre leurs lignes `BNC …` avec l'heure du PC.
-`verdict` reconnaît seul le test enregistré, R1, R2 ou R3, à ce qu'il contient.
+`verdict` reconnaît seul le test enregistré, R1, R2, R3 ou R4, à ce qu'il contient.
 
 Les seuils sont écrits ici, avant la mesure, avec ce qui les justifie : ce sont
 des propositions, que la première mesure peut corriger, pas le résultat qu'on
 espérait.
 
-Dépendance : pyserial, pour ports, plan, num et mesure.
+Dépendance : pyserial, pour ports, plan, num, gb et mesure.
 """
 import argparse
+import math
 import os
 import queue
 import random
@@ -62,6 +65,18 @@ CARTOUCHE_ACCEPTABLE_MS = 5000
 # prendre moins, sinon la file de tranches déborde et la capture perd des images.
 TRANCHE_BUDGET_US = 3805
 
+# R4 (reseau.md §8.5) : aucun gel de plus que sans central. La référence est
+# mesurée le même jour, au même endroit ; elle-même doit tenir les seuils de l'image.
+R4_COUPURE_MIN_S = 20        # le central absent moins longtemps : la recherche n'est pas éprouvée
+R4_JOINT_MIN_S = 60          # de même pour le central allumé
+R4_DUREE_MIN_S = 280         # un gel rare se cache dans une mesure courte
+R4_ACCUEILS_MIN = 0.9        # part des PRESENCE auxquelles le central répond
+# Changer de Game Boy : du dernier affichage de l'ancienne au premier de la
+# nouvelle. Aucune exigence n'existe ; proposition : 5 s se supportent, 10 s non.
+CHANGEMENT_BON_MS = 5000
+CHANGEMENT_ACCEPTABLE_MS = 10000
+SANS_PAIRE = "0" * 16
+
 CADENCE_IMAGE = 59.727
 COPIES = 4
 
@@ -89,7 +104,12 @@ def lire_histo(texte):
     return h
 
 
+TEXTES = {"id", "console", "nom", "bssid"}  # une identité peut n'avoir que des chiffres
+
+
 def lire_valeur(cle, v):
+    if cle in TEXTES:
+        return v
     if cle == "rtt":
         return lire_histo(v)
     if ":" in v and "," in v:  # bus_maitre : « ok:12,ecr:0,… »
@@ -144,6 +164,8 @@ class Enregistrement:
                 cle = ("faux_ecran", d.get("num"))
             elif role == "sniffer_ecran":
                 cle = ("sniffer_ecran", d.get("ip"))
+            elif role in ("fausse_gb", "ecran_paires"):
+                cle = (role, d.get("id"))
             elif role == "bus_esclave":
                 cle = ("bus_esclave", d.get("a"))
             else:
@@ -232,7 +254,7 @@ def ms(x):
 
 
 class Verdict:
-    """Une liste de constats : ✅ tenu, ⚠️ à surveiller, ❌ non tenu."""
+    """Une liste de constats : ✅ tenu, ⚠️ à surveiller, ❌ non tenu, ❔ pas éprouvé."""
 
     def __init__(self, titre):
         self.titre = titre
@@ -248,12 +270,19 @@ class Verdict:
     def echec(self, texte):
         self.constats.append(("❌", texte))
 
+    def manque(self, texte):
+        self.constats.append(("❔", texte))
+
     def selon(self, tenu, texte):
         (self.ok if tenu else self.echec)(texte)
 
     @property
     def tenu(self):
         return all(s != "❌" for s, _ in self.constats)
+
+    @property
+    def concluant(self):
+        return all(s != "❔" for s, _ in self.constats)
 
     def imprimer(self):
         print(f"\n  {self.titre}")
@@ -557,7 +586,326 @@ def verdict_r3(enr):
     return resultats
 
 
+# ─────────────────────────────────────────────────────────────── R4
+
+RECHERCHES = {0: "sans central", 1: "par adresse et canal", 2: "en balayant"}
+CAS = {
+    "sans": "sans central, la référence",
+    "jamais": "le central n'a jamais été joint",
+    "allume": "central allumé",
+    "coupure": "central éteint puis rallumé",
+    "perdu": "central éteint, pas revenu",
+}
+
+
+def majorite(valeurs):
+    """La valeur la plus fréquente, zéros exclus ; 0 s'il n'y a rien. Pendant une
+    recherche, la puce peut rapporter un instant le canal qu'elle écoute."""
+    valeurs = [v for v in valeurs if v]
+    return max(set(valeurs), key=valeurs.count) if valeurs else 0
+
+
+def cas_r4(gb):
+    """Ce que la fausse Game Boy a vécu, d'après ses seules lignes."""
+    d = gb[-1][1]
+    absences, debut = [], None
+    joint_s = 0.0
+    deja = False
+    for (t0, a), (t1, b) in zip(gb, gb[1:]):
+        if a.get("relie"):
+            deja = True
+            joint_s += t1 - t0
+            if not b.get("relie"):
+                debut = t1
+        elif b.get("relie") and debut is not None:
+            absences.append((debut, t1))
+            debut = None
+    deja = deja or bool(gb[-1][1].get("relie"))
+    longues = [a for a in absences if a[1] - a[0] >= R4_COUPURE_MIN_S]
+    recherche = d.get("central", 0)
+    canal, canal_sta = d.get("canal", 0), majorite([x.get("canal_sta") for _, x in gb])
+    if recherche == 0:
+        cas = "sans"
+    elif not deja:
+        cas = "jamais"
+    elif debut is not None and gb[-1][0] - debut >= R4_COUPURE_MIN_S:
+        cas = "perdu"
+    elif longues:
+        cas = "coupure"
+    else:
+        cas = "allume"
+    # Jamais joint : son canal se sait encore par la recherche qui a gardé l'adresse.
+    canal_central = canal_sta or (d.get("canal_central", 0) if recherche == 1 else 0)
+    return {"cas": cas, "recherche": recherche, "canal": canal, "canal_central": canal_central,
+            "autre_canal": bool(canal_central) and canal_central != canal,
+            "absences": absences, "absent_depuis": debut, "joint_s": joint_s}
+
+
+def titre_cas(c):
+    if c["cas"] == "sans":
+        return f"{CAS['sans']} (image sur le canal {c['canal']})"
+    ou = (f"canal {c['canal_central']}, image sur le {c['canal']}" if c["autre_canal"]
+          else f"même canal que l'image, le {c['canal']}")
+    return f"{CAS[c['cas']]}, cherché {RECHERCHES[c['recherche']]} ({ou})"
+
+
+def images_r4(enr, role, v, chiffres, canal_change=False):
+    """Pertes et gels d'un écran, contre les seuils de l'image."""
+    for k in enr.cles(role):
+        serie = enr.series[k]
+        completes, incompletes = cumul(serie, "completes"), cumul(serie, "incompletes")
+        gels = cumul(serie, "trous50")
+        images = completes + incompletes
+        perte = incompletes / images if images else 1.0
+        pire = max(d.get("gel_max_ms", 0) for _, d in serie)
+        chiffres["images"] = chiffres.get("images", 0) + images
+        chiffres["incompletes"] = chiffres.get("incompletes", 0) + incompletes
+        chiffres["gels"] = chiffres.get("gels", 0) + gels
+        chiffres["gel_max_ms"] = max(chiffres.get("gel_max_ms", 0), pire)
+        duree = serie[-1][0] - serie[0][0]
+        attendu = CADENCE_IMAGE * duree
+        if not canal_change and images < 0.98 * attendu:
+            v.echec(f"{images} images reçues pour {int(attendu)} attendues : l'écran a passé "
+                    "du temps sans image")
+        v.selon(perte <= IMAGE_PERTE_MAX,
+                f"images perdues : {incompletes} sur {images}, {pct(perte)} "
+                f"(au plus {pct(IMAGE_PERTE_MAX, 2)})")
+        v.selon(gels <= IMAGE_GELS_MAX,
+                f"gels de plus de 50 ms : {gels}" +
+                (f", le plus long {pire} ms, en tout {fr(cumul(serie, 'gel_ms') / 1000)} s"
+                 if gels else ""))
+        if cumul(serie, "reco"):
+            v.attention(f"l'écran a perdu puis rejoint le réseau {cumul(serie, 'reco')} fois")
+
+
+def gels_par_phase(enr, c, gb):
+    """Les secondes où l'écran a vu un gel ou une perte, central joint ou absent."""
+    absences = list(c["absences"])
+    if c["absent_depuis"] is not None:
+        absences.append((c["absent_depuis"], gb[-1][0]))
+    compte = {"joint": 0, "absent": 0}
+    for k in enr.cles("faux_ecran"):
+        serie = enr.series[k]
+        for (_, a), (t, b) in zip(serie, serie[1:]):
+            if any(b.get(x, 0) > a.get(x, 0) for x in ("trous50", "incompletes")):
+                # La perte du lien et le retour comptent avec l'absence : deux
+                # secondes de marge, le temps d'être rapportés.
+                absent = any(d - 2 <= t <= f + 2 for d, f in absences)
+                compte["absent" if absent else "joint"] += 1
+    return compte
+
+
+def verdict_r4(enr):
+    resultats = []
+    consoles = enr.cles("fausse_gb")
+    paires = bool(enr.cles("ecran_paires"))
+    if not consoles:
+        v = Verdict("La fausse Game Boy")
+        v.echec("aucune ligne de la fausse Game Boy : est-elle branchée au PC ?")
+        return [v]
+
+    for k in consoles:
+        gb = enr.series[k]
+        c = cas_r4(gb)
+        d = gb[-1][1]
+        v = Verdict(f"Fausse Game Boy {str(k[1])[-4:]} : {titre_cas(c)}")
+        v.chiffres["cas"] = c
+
+        if c["cas"] == "jamais":
+            aide = {"BADAUTH": "mot de passe refusé", "NONET": "réseau introuvable",
+                    "NOIP": "associé, mais sans adresse"}.get(d.get("lien"), f"état {d.get('lien')}")
+            if c["recherche"] == 1 and not d.get("canal_central"):
+                aide = "adresse inconnue, commencer par « gb chercher »"
+            v.manque(f"le central n'a jamais été joint ({aide}) : ce cas n'est pas éprouvé")
+        elif c["cas"] != "sans":
+            presences, accueils = cumul(gb, "presences"), cumul(gb, "accueils")
+            texte = (f"central joint {fr(c['joint_s'], 0)} s ; il a répondu à {accueils} "
+                     f"PRESENCE sur {presences}")
+            if not accueils:
+                v.manque(texte + " : le programme tourne-t-il, avec le Python de Windows ? "
+                                 "Le pare-feu laisse-t-il entrer l'UDP 4246 ?")
+            elif c["cas"] == "allume" and c["joint_s"] < R4_JOINT_MIN_S:
+                v.manque(texte + f" : il faut {R4_JOINT_MIN_S} s au moins")
+            elif accueils < R4_ACCUEILS_MIN * presences:
+                v.attention(texte + " : le programme s'est-il arrêté ? Pour le cas « éteint », "
+                                    "c'est le réseau du central qu'il faut couper")
+            else:
+                v.ok(texte)
+            for debut, fin in c["absences"]:
+                v.ok(f"central perdu à {fr(debut - enr.t0, 0)} s, retrouvé seul "
+                     f"{fr(fin - debut, 0)} s plus tard")
+            if c["cas"] == "perdu":
+                v.manque("central perdu et pas retrouvé : resté éteint, ou jamais rejoint "
+                         "à son retour ?")
+        if d.get("conflit"):
+            v.echec("le réseau du central est en 192.168.4.x, comme celui de l'image : "
+                    "en changer (reseau.md §8.4)")
+        if c["recherche"] and d.get("itinerance") == -1:
+            v.attention("la puce ne confirme pas qu'elle a cessé de chercher seule un "
+                        "meilleur réseau : elle a pu balayer d'elle-même")
+
+        reel = majorite([x.get("canal_ap") for _, x in gb])
+        if reel and reel != c["canal"]:
+            v.echec(f"le réseau de l'image est passé seul du canal {c['canal']} au {reel} : "
+                    "la puce ne tient pas deux canaux")
+        n = cumul(gb, "tranches_perdues")
+        emission = max(x.get("emission_max_us", 0) for _, x in gb[1:] or gb)
+        bloque = max(x.get("bloque_max_us", 0) for _, x in gb)
+        v.chiffres.update(emission_max_us=emission, bloque_max_us=bloque, tranches_perdues=n)
+        v.selon(n == 0, f"tranches perdues avant l'émission, file pleine : {n}")
+        texte = (f"émettre une tranche : {fr(emission / 1000, 2)} ms au plus, pour "
+                 f"{fr(TRANCHE_BUDGET_US / 1000, 2)} ms entre deux ; "
+                 f"{cumul(gb, 'hors_budget')} hors budget")
+        (v.ok if emission < TRANCHE_BUDGET_US else v.attention)(texte)
+        if c["recherche"]:
+            v.ok(f"{cumul(gb, 'essais')} demande(s) d'association, qui ont bloqué le Pico "
+                 f"{fr(bloque / 1000)} ms au plus")
+        if cumul(gb, "echecs"):
+            v.attention(f"émissions refusées par lwIP : {cumul(gb, 'echecs')}")
+        if not paires:
+            med = centile(cumul_histo(gb), 0.5)
+            p99 = centile(cumul_histo(gb), 0.99)
+            (v.ok if med is not None and med <= IMAGE_RTT_MEDIANE_MS and p99 <= IMAGE_RTT_P99_MS
+             else v.attention)(f"aller-retour avec l'écran : médiane {ms(med)}, 99 % {ms(p99)}")
+            v.chiffres["p99"] = p99
+        resultats.append(v)
+
+    if paires:
+        for k in enr.cles("ecran_paires"):
+            resultats.append(verdict_paires(enr, k))
+        return resultats
+
+    c = resultats[0].chiffres["cas"]
+    v = Verdict("L'écran")
+    if not enr.cles("faux_ecran"):
+        v.echec("aucune ligne du faux écran : est-il branché au PC ?")
+    else:
+        images_r4(enr, "faux_ecran", v, v.chiffres)
+        phases = gels_par_phase(enr, c, enr.series[consoles[0]])
+        if c["cas"] in ("coupure", "perdu") and sum(phases.values()):
+            v.attention(f"secondes touchées : {phases['absent']} pendant que le central était "
+                        f"absent, {phases['joint']} pendant qu'il était joint")
+        if enr.duree < R4_DUREE_MIN_S:
+            v.attention(f"{fr(enr.duree / 60)} min de mesure : 5 au moins, 10 de préférence")
+    resultats.append(v)
+    return resultats
+
+
+def verdict_paires(enr, cle):
+    """Deuxième partie : l'écran qui passe d'une Game Boy à l'autre."""
+    serie = enr.series[cle]
+    v = Verdict(f"L'écran {str(cle[1])[-4:]}, qui change de Game Boy")
+    chgs, premiers = [], 0
+    for (_, a), (_, b) in zip(serie, serie[1:]):
+        if b.get("changements", 0) <= a.get("changements", 0):
+            continue
+        # Sa Game Boy d'avant : personne, au premier appairage.
+        avant = [d for _, d in serie if d.get("ordre", 0) < b.get("chg_ordre", 0)]
+        if avant and avant[-1].get("console") == SANS_PAIRE:
+            premiers += 1
+        else:
+            chgs.append(b)
+    abandons = cumul(serie, "abandons")
+    if premiers:
+        v.ok(f"premier appairage, depuis le central : {premiers}")
+    if not chgs:
+        v.manque("aucun changement d'une Game Boy à l'autre : le faux central tourne-t-il avec "
+                 "--alterner ?")
+    else:
+        noirs = sorted(d["chg_noir_ms"] for d in chgs)
+        mediane, pire = noirs[len(noirs) // 2], noirs[-1]
+        v.chiffres.update(changements=len(chgs), noir_mediane_ms=mediane, noir_max_ms=pire)
+        texte = (f"{len(chgs)} changements ; sans image pendant {fr(mediane / 1000)} s en médiane, "
+                 f"{fr(pire / 1000)} s au pire")
+        if pire <= CHANGEMENT_BON_MS:
+            v.ok(texte)
+        elif pire <= CHANGEMENT_ACCEPTABLE_MS:
+            v.attention(texte + f" : au-delà des {CHANGEMENT_BON_MS // 1000} s visées")
+        else:
+            v.echec(texte + f" : {CHANGEMENT_ACCEPTABLE_MS // 1000} s au plus")
+
+        def etape(cle_fin, cle_debut=None):
+            x = sorted(d[cle_fin] - (d[cle_debut] if cle_debut else 0) for d in chgs)
+            return fr(x[len(x) // 2] / 1000, 2) + " s"
+        v.ok(f"en médiane, depuis l'ordre : écrire la paire {etape('chg_flash_ms')}, rejoindre "
+             f"{etape('chg_lien_ms', 'chg_flash_ms')}, obtenir une adresse "
+             f"{etape('chg_ip_ms', 'chg_lien_ms')}, première image "
+             f"{etape('chg_image_ms', 'chg_ip_ms')}")
+    v.selon(abandons == 0, f"changements qui n'ont pas abouti : {abandons}")
+    images_r4(enr, "ecran_paires", v, v.chiffres, canal_change=True)
+    return v
+
+
+def comparer_r4(chemins):
+    """Chaque cas contre la référence : aucun gel de plus que sans central."""
+    essais = []
+    for chemin in chemins:
+        enr = lire_fichier(chemin)
+        if not enr.cles("fausse_gb") or not enr.cles("faux_ecran"):
+            print(f"  {chemin} : sans fausse Game Boy ou sans faux écran, ignoré")
+            continue
+        gb, ecran = verdict_r4(enr)[:2]
+        essais.append((os.path.basename(chemin), enr, gb, ecran))
+    reference = next((e for e in essais if e[2].chiffres["cas"]["cas"] == "sans"), None)
+
+    print()
+    for nom, enr, gb, ecran in essais:
+        x = ecran.chiffres
+        print(f"  {nom} : {titre_cas(gb.chiffres['cas'])}")
+        print(f"      {fr(enr.duree / 60)} min ; {x['gels']} gel(s)"
+              + (f", le plus long {x['gel_max_ms']} ms" if x["gels"] else "")
+              + f" ; {x['incompletes']} image(s) perdue(s) sur {x['images']} ; "
+              f"tranche émise en {fr(gb.chiffres['emission_max_us'] / 1000, 2)} ms au plus")
+
+    v = Verdict("Contre la référence")
+    if reference is None:
+        v.manque("il manque la mesure sans central (« gb central 0 »)")
+    else:
+        _, enr0, gb0, ecran0 = reference
+        ref = ecran0.chiffres
+        perte0 = ref["incompletes"] / ref["images"] if ref["images"] else 1.0
+        if not (gb0.tenu and ecran0.tenu):
+            v.manque("la référence elle-même gèle ou perd des images : rapprocher les cartes, "
+                     "changer de canal, et la refaire")
+        vus = set()
+        for nom, enr, gb, ecran in essais:
+            c, x = gb.chiffres["cas"], ecran.chiffres
+            if c["cas"] == "sans":
+                continue
+            admis = math.ceil(ref["gels"] * enr.duree / enr0.duree) if enr0.duree else 0
+            perte = x["incompletes"] / x["images"] if x["images"] else 1.0
+            recu = x["images"] >= 0.98 * CADENCE_IMAGE * enr.duree
+            pareil = (recu and x["gels"] <= admis and perte <= max(IMAGE_PERTE_MAX, perte0)
+                      and gb.tenu)
+            # Ce que l'installation fera : par adresse, sur le canal de l'image.
+            retenu = c["recherche"] == 1 and not c["autre_canal"]
+            texte = f"{nom}, {titre_cas(c)} : " + ("rien de plus que sans central" if pareil else
+                                                   f"{x['gels']} gel(s) pour {admis} admis, "
+                                                   f"{pct(perte)} d'images perdues")
+            if not gb.concluant:
+                (v.manque if retenu else v.attention)(texte + " ; cas pas éprouvé, voir son verdict")
+                continue
+            if retenu:
+                v.selon(pareil, texte)
+                vus.add(c["cas"])
+            else:
+                (v.ok if pareil else v.attention)(texte + " (pour savoir, ne décide pas)")
+        for cas in ("allume", "coupure"):
+            if cas not in vus:
+                v.manque(f"il manque le cas « {CAS[cas]} », cherché par adresse, sur le canal "
+                         "de l'image")
+    v.imprimer()
+    print(f"\n  → R4, première partie : {conclusion([v])}\n")
+    return 0 if v.tenu and v.concluant else 1
+
+
 # ─────────────────────────────────────────────────────────────── verdict
+
+def conclusion(resultats):
+    if not all(v.tenu for v in resultats):
+        return "NON TENU"
+    return "TENU" if all(v.concluant for v in resultats) else "NON CONCLUANT"
+
 
 def analyser(enr):
     """(nom du test, résultats) pour chaque test présent dans l'enregistrement."""
@@ -565,7 +913,9 @@ def analyser(enr):
     roles = {k[0] for k in enr.series}
     if roles & {"ap", "client"}:
         tests.append(("R1, quatre radios côte à côte", verdict_r1(enr)))
-    if roles & {"sniffer", "faux_ecran", "sniffer_ecran"}:
+    if roles & {"fausse_gb", "ecran_paires"}:
+        tests.append(("R4, deux liaisons à la fois", verdict_r4(enr)))
+    elif roles & {"sniffer", "faux_ecran", "sniffer_ecran"}:
         tests.append(("R2, le sniffer et ses écrans", verdict_r2(enr)))
     if roles & {"bus_maitre", "bus_esclave"}:
         tests.append(("R3, le bus de la console", verdict_r3(enr)))
@@ -588,22 +938,30 @@ def commande_verdict(args):
             print(f"  {plan_vu(enr)[0]}")
         for v in resultats:
             v.imprimer()
-        tenu = all(v.tenu for v in resultats)
-        tous_tenus &= tenu
-        print(f"\n  → {nom.split(',')[0]} {'TENU' if tenu else 'NON TENU'}")
+        fin = conclusion(resultats)
+        tous_tenus &= fin == "TENU"
+        if nom.startswith("R4") and "ecran_paires" not in {k[0] for k in enr.series}:
+            print(f"\n  → ce cas de R4 : {fin}. Le verdict de R4 compare les cas : "
+                  "./tools/banc.py comparer r4-*.log")
+        else:
+            print(f"\n  → {nom.split(',')[0]} {fin}")
     print()
     return 0 if tous_tenus else 1
 
 
 def commande_comparer(args):
-    a, b = lire_fichier(args.a), lire_fichier(args.b)
+    if any(lire_fichier(f).cles("fausse_gb") for f in args.fichiers):
+        return comparer_r4(args.fichiers)
+    if len(args.fichiers) != 2:
+        sys.exit("R1 se compare à deux enregistrements : le plan à trois canaux, et à un")
+    a, b = (lire_fichier(f) for f in args.fichiers)
     va, vb = verdict_r1(a), verdict_r1(b)
 
     def plan_court(enr):
         texte = plan_vu(enr)[0]
         return texte.split(" (")[0] if texte.startswith("plan") else texte[:28]
 
-    print(f"\n{'':26}{os.path.basename(args.a)[:28]:>30}{os.path.basename(args.b)[:28]:>30}")
+    print(f"\n{'':26}{os.path.basename(args.fichiers[0])[:28]:>30}{os.path.basename(args.fichiers[1])[:28]:>30}")
     print(f"{'':26}{plan_court(a):>30}{plan_court(b):>30}")
 
     def f(v, cle, forme):
@@ -702,7 +1060,7 @@ def nom_carte(d):
         return "muette (pas un firmware du banc, ou rien ne sort)"
     role = d["role"]
     return " ".join(str(x) for x in (role, d.get("res", ""), f"n° {d['num']}" if "num" in d else "",
-                                      d.get("a", "")) if x)
+                                      str(d.get("id", ""))[-4:], d.get("a", "")) if x)
 
 
 def commande_ports(args):
@@ -751,6 +1109,41 @@ def commande_num(args):
     return code
 
 
+def commande_gb(args):
+    """Une commande de la console de la fausse Game Boy, et ce qu'elle répond."""
+    texte = " ".join(args.texte)
+    qui, cartes = identifier([args.port] if args.port else ports_pico())
+    gbs = [p for p, d in qui.items() if d["role"] == "fausse_gb"]
+    if not gbs:
+        print("Aucune fausse Game Boy trouvée en USB.")
+    for p in gbs:
+        file = cartes[p].file
+        while not file.empty():
+            file.get()
+        cartes[p].ecrire(texte)
+        print(f"  {p} : {nom_carte(qui[p])} → {texte}")
+        fin = time.time() + (20 if texte == "chercher" else 2)
+        while time.time() < fin:
+            try:
+                _, port, ligne = file.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if port != p or not ligne.strip():
+                continue
+            d = lire_ligne(ligne)
+            if d is None:
+                print(f"      {ligne.strip()}")
+            elif d.get("evenement") == "central_trouve":
+                print(f"      central trouvé : canal {d['canal_central']}, {d['rssi']} dBm, "
+                      f"adresse {d['bssid']} (gardés)")
+                fin = min(fin, time.time() + 1)
+            elif d.get("evenement") in ("central_introuvable", "deconnexion"):
+                fin = min(fin, time.time() + 0.5)
+    for c in cartes.values():
+        c.fermer()
+    return 0 if gbs else 1
+
+
 def commande_eco(args):
     qui, cartes = identifier([args.port])
     d = qui.get(args.port)
@@ -778,7 +1171,14 @@ def resume_direct(lignes):
         elif k[0] == "client":
             morceaux.append(f"{k[1]}{k[2]}:{d.get('recus', 0) or d.get('acc', 0)}")
         elif k[0] == "faux_ecran":
-            morceaux.append(f"écran{k[1]}:{d.get('completes')}")
+            morceaux.append(f"écran{k[1]}:{d.get('completes')}, {cumul(serie, 'trous50')} gel(s)")
+        elif k[0] == "fausse_gb":
+            morceaux.append(f"gb{str(k[1])[-4:]}:{d.get('ecrans')} écran(s), central "
+                            + ("joint" if d.get("joint") else "relié" if d.get("relie")
+                               else str(d.get("lien"))))
+        elif k[0] == "ecran_paires":
+            morceaux.append(f"écran:sur {str(d.get('console'))[-4:]}, "
+                            f"{d.get('changements')} changement(s)")
         elif k[0] == "sniffer":
             morceaux.append(f"sniffer:{d.get('ecrans')} écrans")
         elif k[0] == "bus_maitre":
@@ -969,10 +1369,136 @@ def simuler_r3(duree, mauvais, alea):
     return lignes
 
 
+def simuler_r4(duree, genre, alea):
+    """La première partie. `genre` : le cas, et ce qui y va mal."""
+    lignes = []
+    t0 = 1_700_000_000.0
+    recherche = {"sans": 0, "sans-gels": 0, "balayage": 2}.get(genre, 1)
+    canal, canal_central = 11, 1 if genre == "canal" else 11
+    coupure = (duree // 3, 2 * duree // 3) if genre in ("coupure", "coupure-gels", "balayage") else None
+    e = dict(completes=0, incompletes=0, trous50=0, gel_ms=0, gel_max_ms=0, reco=1)
+    g = dict(images=0, perdues=0, hors=0, essais=0, reussites=0, pertes=0, presences=0, accueils=0,
+             h=[0] * 25)
+    relie = False
+    for s in range(duree + 1):
+        t = t0 + s
+        present = recherche and genre != "jamais" and not (coupure and coupure[0] <= s < coupure[1])
+        essai = recherche and not relie and s % 5 == 0
+        if essai:
+            g["essais"] += 1
+        if relie and not present:
+            relie = False
+            g["pertes"] += 1
+        elif essai and present:
+            relie = True
+            g["reussites"] += 1
+        if relie and s % 2 == 0:
+            g["presences"] += 1
+            g["accueils"] += genre != "muet"
+        gel = 0
+        if genre == "coupure-gels" and essai and s > 5 or genre == "balayage" and essai:
+            gel = 400 + alea.randint(0, 900)
+        if genre == "canal" and relie and s % 3 == 0:
+            gel = 120
+        if genre == "sans-gels" and s % 100 == 50:
+            gel = 80
+        manquees = gel * 60 // 1000
+        e["completes"] += 60 - min(60, manquees)
+        e["incompletes"] += manquees
+        if gel:
+            e["trous50"] += 1
+            e["gel_ms"] += gel
+            e["gel_max_ms"] = max(e["gel_max_ms"], gel)
+        g["images"] += 60
+        for _ in range(60):
+            tirer(g["h"], 1900, alea)
+        emission = 700 + alea.randint(0, 400) + (gel * 300 if gel else 0)
+        g["hors"] += emission > TRANCHE_BUDGET_US
+        lignes.append(
+            f"{t:.3f} /dev/ttyACM0 BNC role=fausse_gb res=image t={s * 1000} id=E6614104031A1A2B "
+            f"nom=gb-image canal={canal} canal_ap={canal} "
+            f"sta=1 ecrans=1 images={g['images']} tranches={5 * g['images']} echecs=0 "
+            f"tranches_perdues={g['perdues']} hors_budget={g['hors']} emission_max_us={emission} "
+            f"boucle_max_us={emission + 200} acc={e['completes']} central={recherche} "
+            f"canal_central={canal_central if recherche == 1 else 0} itinerance=0 "
+            f"lien={'SANS' if not recherche else 'UP' if relie else 'NONET'} relie={int(relie)} "
+            f"joint={int(relie and genre != 'muet')} conflit=0 "
+            f"canal_sta={canal_central if relie else 0} rssi={-52 if relie else 0} "
+            f"essais={g['essais']} reussites={g['reussites']} pertes={g['pertes']} "
+            f"bloque_max_us={6200 if g['essais'] else 0} presences={g['presences']} "
+            f"accueils={g['accueils']} relayes_haut=0 relayes_bas=0 rtt={histo_texte(g['h'])}")
+        lignes.append(
+            f"{t + 0.02:.3f} /dev/ttyACM1 BNC role=faux_ecran res=image t={s * 1000} num=1 rssi=-41 "
+            f"reco={e['reco']} lien=1 paquets={5 * e['completes']} ctrl=0 rejets=0 "
+            f"completes={e['completes']} incompletes={e['incompletes']} doublons=0 "
+            f"trous50={e['trous50']} gel_ms={e['gel_ms']} gel_max_ms={e['gel_max_ms']} "
+            f"acc={e['completes']} trou_max_us={gel * 1000 or 8000} ecart_max_us=1200")
+    return lignes
+
+
+def simuler_r4_paires(duree, mauvais, alea):
+    """La deuxième partie : un changement toutes les 20 s, le premier depuis le central."""
+    lignes = []
+    t0 = 1_700_000_000.0
+    ids = ("E6614104031A1A2B", "E6614104032B3C4D")
+    console, ordre, faits, abandons, completes, incompletes, noir = SANS_PAIRE, 0, 0, 0, 0, 0, 0
+    chg = dict(ordre=0, flash=0, lien=0, ip=0, image=0, noir=0)
+    fin = None
+    for s in range(duree + 1):
+        t = t0 + s
+        if s and s % 20 == 0:
+            ordre += 1
+            premier = console == SANS_PAIRE
+            console = ids[(ordre + 1) % 2]
+            flash = 48
+            lien = flash + (2100 if not mauvais else 9000) + alea.randint(0, 600)
+            ip = lien + 350 + alea.randint(0, 200)
+            image = ip + 60
+            if mauvais and ordre % 5 == 4:
+                abandons += 1
+                fin = None
+            else:
+                fin = (s + image // 1000 + 1,
+                       dict(ordre=ordre, flash=flash, lien=lien, ip=ip, image=image,
+                            noir=image + (0 if premier else 12)))
+            noir = 1
+        if fin and s >= fin[0]:
+            chg, fin, noir = fin[1], None, 0
+            faits += 1
+        if console != SANS_PAIRE and not noir:
+            completes += 60
+        for i, x in enumerate(ids):
+            images = 60 * (s + 1)
+            lignes.append(
+                f"{t:.3f} /dev/ttyACM{i} BNC role=fausse_gb res=image t={s * 1000} id={x} "
+                f"nom=gb-image-{x[-4:]} canal=11 canal_ap=11 sta=1 "
+                f"ecrans={int(x == console and not noir)} images={images} tranches={completes * 5} "
+                f"echecs=0 tranches_perdues=0 hors_budget=0 emission_max_us=900 boucle_max_us=1100 "
+                f"acc={completes} central=1 canal_central=11 itinerance=0 lien=UP relie=1 joint=1 "
+                f"conflit=0 canal_sta=11 rssi=-50 essais=1 reussites=1 pertes=0 "
+                f"bloque_max_us=6000 presences={s // 2 + 1} accueils={s // 2 + 1} "
+                f"relayes_haut={s} relayes_bas={ordre} rtt=-")
+        lignes.append(
+            f"{t + 0.02:.3f} /dev/ttyACM2 BNC role=ecran_paires res=image t={s * 1000} "
+            f"id=E661410403F0F1F2 console={console} ordre={ordre} vise=console lien=UP rssi=-44 "
+            f"completes={completes} incompletes={incompletes} doublons=0 trous50=0 gel_ms=0 "
+            f"gel_max_ms=0 acc={completes} changements={faits} abandons={abandons} "
+            f"en_cours={int(bool(fin))} chg_ordre={chg['ordre']} chg_flash_ms={chg['flash']} "
+            f"chg_lien_ms={chg['lien']} chg_ip_ms={chg['ip']} chg_image_ms={chg['image']} "
+            f"chg_noir_ms={chg['noir']}")
+    return lignes
+
+
 SCENARIOS = {
     "r1-bon": (simuler_r1, False), "r1-mauvais": (simuler_r1, True),
     "r2-bon": (simuler_r2, False), "r2-mauvais": (simuler_r2, True),
     "r3-bon": (simuler_r3, False), "r3-mauvais": (simuler_r3, True),
+    "r4-sans": (simuler_r4, "sans"), "r4-allume": (simuler_r4, "allume"),
+    "r4-coupure": (simuler_r4, "coupure"), "r4-coupure-gels": (simuler_r4, "coupure-gels"),
+    "r4-balayage": (simuler_r4, "balayage"), "r4-canal": (simuler_r4, "canal"),
+    "r4-jamais": (simuler_r4, "jamais"), "r4-muet": (simuler_r4, "muet"),
+    "r4-reference-gels": (simuler_r4, "sans-gels"),
+    "r4-paires": (simuler_r4_paires, False), "r4-paires-mauvais": (simuler_r4_paires, True),
 }
 
 
@@ -1012,6 +1538,11 @@ def main(argv=None):
     s.add_argument("mode", type=int, choices=(0, 1, 2, 3))
     s.set_defaults(f=commande_eco)
 
+    s = sous.add_parser("gb", help="R4 : une commande à la fausse Game Boy (« h » les donne)")
+    s.add_argument("texte", nargs="+", help="par exemple : chercher ; central 1 ; canal 6")
+    s.add_argument("--port")
+    s.set_defaults(f=commande_gb)
+
     s = sous.add_parser("mesure", help="enregistrer toutes les cartes branchées")
     s.add_argument("--duree", type=float, default=600, help="en secondes (600 par défaut)")
     s.add_argument("--sortie", required=True)
@@ -1022,9 +1553,9 @@ def main(argv=None):
     s.add_argument("fichier")
     s.set_defaults(f=commande_verdict)
 
-    s = sous.add_parser("comparer", help="deux enregistrements R1 côte à côte")
-    s.add_argument("a")
-    s.add_argument("b")
+    s = sous.add_parser("comparer", help="deux enregistrements R1 côte à côte, ou tous "
+                                         "les cas de R4 contre la référence")
+    s.add_argument("fichiers", nargs="+")
     s.set_defaults(f=commande_comparer)
 
     s = sous.add_parser("simuler", help="fabriquer un enregistrement, pour éprouver l'outil")

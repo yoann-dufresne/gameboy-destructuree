@@ -3,8 +3,9 @@
 Les appareils se présentent à un central ; son panneau montre qui est allumé et décide quel écran
 va avec quelle Game Boy. L'architecture et les règles sont dans [`reseau.md`](../reseau.md), §8.
 
-**État au 28/12/2026 :** seul le format des messages, `PAI1`, est écrit et éprouvé sur PC. Le
-central, la logique des Pico et le banc R4 restent à faire.
+**État au 28/12/2026 :** le format des messages, `PAI1`, est écrit et éprouvé sur PC, et le
+[banc R4](../banc-reseau/README.md#r4---deux-liaisons-à-la-fois) s'en sert. Le central et la
+logique des Pico restent à faire.
 
 | Chemin | Contenu |
 |---|---|

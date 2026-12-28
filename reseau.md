@@ -207,7 +207,7 @@ PC, jamais flashé.
 |---|---|---|
 | **R1** 🔬 Quatre radios côte à côte | Les quatre réseaux émettent leur trafic au plus : 11,2 Mbit/s d'image, 6,2 de son, des manettes, des rafales de cartouche ; 10 minutes en trois canaux, puis 10 minutes sur un seul | pour chaque réseau, les pertes et les retards, à comparer aux exigences du module. Le plan de canaux qui les tient, ou aucun : alors, écarter les antennes, baisser la puissance, et recommencer |
 | **R2** 🔬 Le sniffer et ses quatre écrans | Le vrai sniffer, compilé avec l'option `POINT_ACCES`, capture la console et envoie quatre copies : à la tête, et à trois Pico qui jouent les écrans | aucune tranche perdue en 10 minutes ; la capture ne décroche pas ; la marge de temps du cœur réseau |
-| **R4** 🔬 Deux liaisons à la fois (§8.5) | Une fausse Game Boy émet l'image vers un faux écran en restant reliée au central, qui est ton PC. 2 Pico 2 W ; un 3e pour le changement de paire | aucun gel de plus que sans central, le central allumé, éteint, puis rallumé. **À écrire** |
+| **R4** 🔬 Deux liaisons à la fois (§8.5) | Une fausse Game Boy émet l'image vers un faux écran en restant reliée au central, qui est ton PC. 2 Pico 2 W ; un 3e pour le changement de paire | aucun gel de plus que sans central, le central allumé, éteint, puis rallumé. Écrit, [déroulé](banc-reseau/README.md#r4---deux-liaisons-à-la-fois) |
 | **R3** Le bus de la console | Quatre Pico reliés en I²C, l'injecteur en maître ; une heure | aucun message perdu ni corrompu |
 
 ✅ **Critère de sortie :** R1 et R2 tenus. Alors seulement, les modules passent à cette
@@ -338,6 +338,17 @@ Le pilote offre une parade : avec l'adresse radio (BSSID) du central et son cana
 ignoré. D'où la règle :
 - **un écran est relié** : rejoindre seulement par adresse et canal connus, jamais de balayage ;
 - **aucun écran** : balayage permis, et l'adresse trouvée est gardée en flash.
+
+Trois autres pièges, lus dans le pilote et lwIP en écrivant le banc ; il les évite, les vrais
+firmwares devront le faire aussi :
+- **le lien mort qui reste « en cours »** : quand le réseau rejoint disparaît, l'association ne se
+  termine jamais. Il faut partir au bout de 8 s, puis attendre un instant avant de redemander
+  ([`association.hpp`](banc-reseau/firmware/commun/association.hpp)) ;
+- **les adresses radio gardées** : toutes les Game Boy sont en 192.168.4.1. Un écran qui passe de
+  l'une à l'autre continue d'écrire à l'ancienne tant qu'il n'a pas vidé sa table ARP
+  (`etharp_cleanup_netif`) ;
+- **l'itinérance** : une fois reliée, la puce peut chercher d'elle-même un meilleur point d'accès,
+  sur tous les canaux. `roam_off` devrait l'en empêcher ; le banc dira si elle l'accepte.
 
 R4 dira si cela suffit. **S'il échoue**, le central fera la tournée : il rejoindra le réseau de
 chaque Game Boy à tour de rôle. Les messages et le panneau ne changent pas ; le panneau prend du
