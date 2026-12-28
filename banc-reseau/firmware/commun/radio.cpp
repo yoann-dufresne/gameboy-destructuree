@@ -10,6 +10,7 @@
 #include "lwip/netif.h"
 #include "pico/stdlib.h"
 
+#include "association.hpp"
 #include "secrets.hpp"
 
 /* Serveur DHCP vendorisé par le module écran, écrit en C sans garde extern "C". */
@@ -25,6 +26,7 @@ bool associe = false;
 const char *ssid_client = nullptr;
 const char *mdp_client = nullptr;
 uint32_t t_surveillance_ms = 0;
+association::Suivi suivi(1000);
 uint32_t nb_reconnexions = 0;
 int nb_stations = 0;
 int8_t dernier_rssi = 0;
@@ -141,15 +143,27 @@ void entretenir() {
         if (cyw43_wifi_get_rssi(&cyw43_state, &r) == 0)
             dernier_rssi = (int8_t)r;
         cyw43_arch_lwip_end();
+        suivi.suivre(maintenant, association::Lien::PRET);
         return;
     }
     if (associe) {
         associe = false;
         printf("\n  reseau PERDU (etat %d) — nouvelle association chaque seconde\n", e);
     }
-    if (e == CYW43_LINK_JOIN || e == CYW43_LINK_NOIP)
-        return; /* une association est en cours */
-    cyw43_arch_wifi_connect_async(ssid_client, mdp_client, CYW43_AUTH_WPA2_AES_PSK);
+    /* ⚠️ Le pilote peut rester « en cours » pour toujours quand le point d'accès
+     * redémarre ou change de canal : association.hpp le relance après 8 s. */
+    const bool en_cours = e == CYW43_LINK_JOIN || e == CYW43_LINK_NOIP;
+    switch (suivi.suivre(maintenant, en_cours ? association::Lien::EN_COURS
+                                              : association::Lien::HORS)) {
+    case association::Action::REJOINDRE:
+        cyw43_arch_wifi_connect_async(ssid_client, mdp_client, CYW43_AUTH_WPA2_AES_PSK);
+        break;
+    case association::Action::QUITTER:
+        cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+        break;
+    default:
+        break;
+    }
 }
 
 bool pret() { return associe; }
