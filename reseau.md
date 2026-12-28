@@ -225,8 +225,10 @@ qui il est à un **central**, dont le panneau montre qui est allumé et décide 
 images continuent de passer en direct.
 
 **État au 28/12/2026 :** le format des messages et le central, avec sa page, sont écrits et
-éprouvés sur PC avec des appareils simulés ([`appairage/`](appairage/)). Les firmwares restent à
-écrire, et rien n'a tourné sur une carte.
+éprouvés sur PC avec des appareils simulés ([`appairage/`](appairage/)). La logique de l'écran et
+de la Game Boy l'est aussi, en C++ prêt à inclure ; les cas que ce §8 ne tranche pas y ont reçu un
+choix, [listé à part](appairage/commun/README.md#ce-que-reseaumd-ne-disait-pas-et-le-choix-retenu).
+Les firmwares restent à écrire, et rien n'a tourné sur une carte.
 
 ### 8.1 Qui émet, qui rejoint
 

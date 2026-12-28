@@ -4,17 +4,19 @@ Les appareils se présentent à un central ; son panneau montre qui est allumé 
 va avec quelle Game Boy. L'architecture et les règles sont dans [`reseau.md`](../reseau.md), §8.
 
 **État au 28/12/2026 :** le format des messages, `PAI1`, et le central avec sa page sont écrits.
-Ils ont été éprouvés avec des appareils simulés, jamais avec un Pico. La logique d'appairage des
-firmwares reste à faire.
+La logique d'appairage de l'écran et de la Game Boy aussi, en C++ ; les firmwares ne l'incluent pas
+encore. Tout a été éprouvé en simulation, jamais avec un Pico.
 
 | Chemin | Contenu |
 |---|---|
 | `commun/pai1.h` | le format, octet par octet, pour les Pico. **Fait foi** |
+| `commun/*.hpp` | **la logique des Pico**, écran et Game Boy, à inclure telle quelle : [mode d'emploi et choix](commun/README.md) |
 | `tools/pai1.py` | le même en Python |
 | `central/central.py` | **le central** : UDP 4246 et page web. `registre.py` a la logique, `serveur.py` les ports, `stockage.py` la mémoire, `page.html` le panneau |
 | `simulation/simuler.py` | **le central avec des appareils simulés**, à piloter dans le navigateur. `appareils.py` suit les règles de `reseau.md` §8.2 |
 | `test/vecteurs.txt` | 9 paquets justes et 28 mal formés, avec leur verdict, lus par les deux tests du format |
-| `test/test_*.py`, `test/test_pai1.cpp` | les tests |
+| `test/test_*.py`, `test/test_pai1.cpp` | les tests du format et du central |
+| `test/simulation.cpp`, `test/test_memoire.cpp` | les tests de la logique des Pico, [décrits à part](commun/README.md#tester-sur-pc) |
 
 Il faut Python 3.9 ou plus récent, et rien d'autre.
 
