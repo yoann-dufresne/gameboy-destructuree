@@ -39,25 +39,29 @@ V = dict(
     USB_W=8.0, USB_DEPASSE=1.3,
 )
 
-# 2. SUPPOSEES : a mesurer, puis a corriger ici (README.md, section 3).
-S = dict(
-    # la console
-    VITRE_L=66.0, VITRE_H=56.0,         # logement de la vitre ; un vendeur donne "environ 66 x 56"
-    VITRE_R=3.0,                        # rayon de ses coins
-    VITRE_P=1.0,                        # sa profondeur (ne sert qu'aux vues)
-    OUV_L=50.0, OUV_H=45.0,             # ouverture de la coque ; image de 48,5 x 43,5 mm, plus un peu
-    OUV_DX=0.0, OUV_DY=0.0,             # decalage du centre de l'ouverture / centre du logement
+# 2. MESUREES par Yoann sur sa console et son cablage, le 29/12/2026 (README.md, section 2).
+M = dict(
+    VITRE_L=66.0, VITRE_H=56.0,         # logement de la vitre
+    OUV_L=50.0, OUV_H=45.0,             # ouverture de la coque
     COQUE_E=1.2,                        # epaisseur de la coque au fond du logement
-    INTERIEUR=5.0,                      # du dessous de la coque a la carte (sert au controle)
-    # le cablage
-    DUPONT_H=14.0,                      # longueur d'un connecteur femelle
-    BARRETTE_H=2.54,                    # epaisseur du plastique de la barrette
-    FIL_D=1.4,                          # diametre du fil avec son isolant
-    SOUDURE_H=1.5,                      # ce qui depasse au-dessus du Pico, hors prise USB
+    BARRETTE_H=2.5,                     # epaisseur du plastique de la barrette, sous le Pico
+    SOUDURE_H=2.0,                      # ce qui depasse au-dessus du Pico, hors prise USB
+)
+
+# 3. SUPPOSEES, ou lues dans une reponse ambigue : la piece est faite pour tolerer une erreur.
+S = dict(
+    VITRE_R=5.0, VITRE_R_BD=15.0,       # rayon des coins, et de celui en bas a droite, different :
+                                        # tout coin moins arrondi que ca convient
+    VITRE_P=1.0,                        # profondeur du logement (ne sert qu'aux vues)
+    OUV_DX=0.0, OUV_DY=0.0,             # decalage du centre de l'ouverture / centre du logement
+    INTERIEUR=4.0,                      # du dessous de la coque a la carte ; reponse "412" lue 4 et 12
+    DUPONT_H=12.0,                      # longueur d'un connecteur femelle ; meme reponse
+    DUPONT_MAX=14.0,                    # le corps accepte jusque-la ; le peigne rattrape la difference
+    FIL_D=1.5,                          # diametre du fil avec son isolant
     FICHE_W=12.0, FICHE_H=8.5,          # surmoulage de la fiche micro-USB
 )
 
-# 3. CHOIX de conception.
+# 4. CHOIX de conception.
 C = dict(
     USB_A_DROITE=1,                     # 0 : prise USB a gauche
     JEU=0.3,                            # jeu par bord autour du Pico
@@ -70,24 +74,23 @@ C = dict(
     COL_X=17.0,                         # leur position
     VIS_AVANT=2.6, VIS_PASSAGE=3.4, VIS_L=8.0,     # vis M3 x 8 dans le plastique
     FRAISURE=6.4,                       # tete fraisee M3
-    TAQUET_E=2.4, TAQUET_DEBORD=3.0,    # epaisseur ; prise sous la coque
+    TAQUET_E=2.0, TAQUET_DEBORD=3.0,    # epaisseur ; prise sous la coque
 )
 
 essais = [a for a in sys.argv[1:] if '=' in a]
 for a in essais:
     cle, val = a.split('=')
-    d = next((d for d in (S, C) if cle in d), None)
+    d = next((d for d in (M, S, C) if cle in d), None)
     if d is None:
         sys.exit('cote inconnue, ou verifiee donc fixe : ' + cle)
     d[cle] = float(val)
-globals().update(V), globals().update(S), globals().update(C)
+globals().update(V), globals().update(M), globals().update(S), globals().update(C)
 
 # ------------------------------------------------------------------------------ cotes deduites
 CAV_X, CAV_Y = PICO_L / 2 + JEU, PICO_W / 2 + JEU           # demi-cavite
 EXT_X, EXT_Y = CAV_X + PAROI, CAV_Y + PAROI
 Z_PEIGNE = SEMELLE
-Z_DUPONT = Z_PEIGNE + PEIGNE + JEU_PEIGNE                   # bas des connecteurs
-Z_PICO = Z_DUPONT + DUPONT_H + BARRETTE_H                   # dessous du Pico
+Z_PICO = Z_PEIGNE + PEIGNE + JEU_PEIGNE + DUPONT_MAX + BARRETTE_H       # dessous du Pico
 Z_DESSUS = Z_PICO + PICO_E
 Z_PAROI = Z_DESSUS - SERRAGE                                # haut des parois
 H_PATIN = SOUDURE_H + 0.3
@@ -97,6 +100,7 @@ Y_VIS = OUV_H / 2 - JEU_OUV - 3.5                           # vis : au bord de l
 FEN_X, FEN_Y = CAV_X - 0.8, CAV_Y + 1.2                     # passage des fils dans la semelle
 X_BROCHES = [(i - 9.5) * PAS for i in range(20)]            # broche 1 cote USB, a droite
 VIS = [(sx * COL_X + OUV_DX, sy * Y_VIS + OUV_DY) for sx in (-1, 1) for sy in (-1, 1)]
+LONGUEURS = sorted({DUPONT_H, DUPONT_MAX})                    # un peigne pour chacune
 PROF_VIS = VIS_L - TAQUET_E - (COQUE_E - 0.2) + 1.0         # avant-trou sous le corps
 
 
@@ -138,8 +142,18 @@ def commun(a, b):
     return 0.0 if m.is_empty else abs(m.volume)
 
 
-def coins(poly, r):
-    return poly.buffer(-r).buffer(r, 16) if r > 0 else poly
+def logement(jeu):
+    """Contour du logement de la vitre, vu de face : le coin en bas a droite a son propre rayon."""
+    x, y = VITRE_L / 2 - jeu, VITRE_H / 2 - jeu
+    out = []
+    for sx, sy, r in ((1, 1, VITRE_R), (-1, 1, VITRE_R), (-1, -1, VITRE_R), (1, -1, VITRE_R_BD)):
+        out.append(Point(sx * (x - r), sy * (y - r)).buffer(r, 32))
+    return unary_union(out).convex_hull
+
+
+def z_dupont(h):
+    """Bas d'un connecteur de longueur h, branche a fond."""
+    return Z_PICO - BARRETTE_H - h
 
 
 def oriente(m):
@@ -162,8 +176,7 @@ def colonnes_2d():
 
 
 def semelle_2d():
-    demi_l, demi_h = VITRE_L / 2 - JEU_VITRE, VITRE_H / 2 - JEU_VITRE
-    contour = coins(box(-demi_l, -demi_h, demi_l, demi_h), VITRE_R)
+    contour = logement(JEU_VITRE)
     # le passage des fils ; aux deux bouts, une languette porte le peigne et les plots du Pico
     fen = box(-FEN_X, -FEN_Y, FEN_X, FEN_Y)
     for s in (-1, 1):
@@ -188,7 +201,8 @@ def corps():
     return moins(m, *(enc + trous))
 
 
-def peigne():
+def peigne(h):
+    """Pour des connecteurs de longueur h : plus ils sont courts, plus il est epais."""
     p = box(-CAV_X + 0.2, -CAV_Y + 0.2, CAV_X - 0.2, CAV_Y - 0.2)
     for s in (-1, 1):                   # degage les plots du Pico
         p = p.difference(box(s * (CAV_X - 2.7), -7.3, s * (CAV_X + 1), 7.3))
@@ -197,7 +211,7 @@ def peigne():
     for x in X_BROCHES:
         for s in (-1, 1):
             p = p.difference(box(x - f / 2, min(s * y0, s * 15), x + f / 2, max(s * y0, s * 15)))
-    return oriente(prisme(p, Z_PEIGNE, Z_PEIGNE + PEIGNE))
+    return oriente(prisme(p, Z_PEIGNE, z_dupont(h) - JEU_PEIGNE))
 
 
 def couvercle():
@@ -237,6 +251,10 @@ def taquets():
     return out
 
 
+def nom_peigne(h):
+    return 'peigne_%g' % h
+
+
 def gabarit():
     """Les 1 mm du bas du corps : verifie le logement, l'ouverture et la place des vis."""
     return moins(prisme(semelle_2d(), 0, 1.0), *[cyl(x, y, VIS_PASSAGE, -1, 2) for x, y in VIS])
@@ -255,9 +273,9 @@ def pico():
     return oriente(union(*m))
 
 
-def duponts():
-    m = [pave(-25.4, s * RANGEES / 2 - 1.27, Z_DUPONT, 25.4, s * RANGEES / 2 + 1.27,
-              Z_DUPONT + DUPONT_H) for s in (-1, 1)]
+def duponts(h):
+    m = [pave(-25.4, s * RANGEES / 2 - 1.27, z_dupont(h), 25.4, s * RANGEES / 2 + 1.27,
+              Z_PICO - BARRETTE_H) for s in (-1, 1)]
     return oriente(union(*m))
 
 
@@ -274,12 +292,25 @@ def ouverture_2d():
 def coque():
     """La facade autour de l'ecran, simplifiee."""
     ext = box(-38.8, -34, 38.8, 36)
-    creux = coins(box(-VITRE_L / 2, -VITRE_H / 2, VITRE_L / 2, VITRE_H / 2), VITRE_R)
+    creux = logement(0)
     return union(prisme(ext.difference(ouverture_2d()), -COQUE_E, 0),
                  prisme(ext.difference(creux), -0.01, VITRE_P))
 
 
 # ===================================================================================== CONTROLES
+def traversees(solides):
+    """Les paires de pieces qui se traversent."""
+    noms, genes = list(solides), []
+    for i, a in enumerate(noms):
+        for b in noms[i + 1:]:
+            if {a, b} == {'coque', 'fils'}:         # un fil peut se courber : controle a part
+                continue
+            v = commun(solides[a], solides[b])
+            if v > 0.05:
+                genes.append('%s / %s : %.1f mm3' % (a, b, v))
+    return genes
+
+
 def controles(p):
     ok = True
 
@@ -293,18 +324,13 @@ def controles(p):
         dit(m.is_watertight and m.volume > 0 and n == 1, '%s : maillage ferme, en un seul bloc' % nom)
 
     tqs = taquets()
-    solides = dict(corps=p['corps'], peigne=p['peigne'], couvercle=p['couvercle'], pico=pico(),
-                   connecteurs=duponts(), coque=coque(), fils=fils(-COQUE_E, Z_DUPONT))
-    solides.update({'taquet%d' % i: t for i, t in enumerate(tqs)})
-    noms = list(solides)
     genes = []
-    for i, a in enumerate(noms):
-        for b in noms[i + 1:]:
-            if {a, b} == {'coque', 'fils'}:         # un fil peut se courber : controle a part
-                continue
-            v = commun(solides[a], solides[b])
-            if v > 0.05:
-                genes.append('%s / %s : %.1f mm3' % (a, b, v))
+    for h in LONGUEURS:
+        solides = dict(corps=p['corps'], peigne=p[nom_peigne(h)], couvercle=p['couvercle'],
+                       pico=pico(), connecteurs=duponts(h), coque=coque(),
+                       fils=fils(-COQUE_E, z_dupont(h)))
+        solides.update({'taquet%d' % i: t for i, t in enumerate(tqs)})
+        genes += traversees(solides)
     dit(not genes, 'aucune piece n\'en traverse une autre' + ''.join('\n            ' + g for g in genes))
 
     # le bloc Pico + connecteurs + peigne entre et sort par le dessus, console fermee
@@ -323,8 +349,7 @@ def controles(p):
             'les fils des bouts se courbent de 1,5 mm au plus pour entrer dans l\'ouverture')
     ailes = min(y + 3.5 + JEU_OUV + TAQUET_DEBORD for _, y in VIS if y > OUV_DY)
     dit(ailes - (OUV_DY + OUV_H / 2) >= 2.0, 'les taquets prennent au moins 2 mm sous la coque')
-    sem = box(-VITRE_L / 2 + JEU_VITRE, -VITRE_H / 2 + JEU_VITRE, VITRE_L / 2 - JEU_VITRE,
-              VITRE_H / 2 - JEU_VITRE)
+    sem = logement(JEU_VITRE)
     dit(sem.contains(unary_union(colonnes_2d() + [box(-EXT_X, -EXT_Y, EXT_X, EXT_Y)])),
         'parois et colonnes tiennent dans le logement de la vitre')
     appui = sem.difference(ouverture_2d()).area
@@ -402,8 +427,8 @@ def vues(p):
         m.apply_translation([0, 0, dz])
         return m
     ecl = [(leve(t, -14), JAUNE) for t in tqs] + [
-        (coque(), ROUGE), (leve(p['corps'], 12), GRIS), (leve(p['peigne'], 42), JAUNE),
-        (leve(duponts(), 50), NOIR), (leve(pico(), 58), VERT), (leve(p['couvercle'], 70), BLEU)]
+        (coque(), ROUGE), (leve(p['corps'], 12), GRIS), (leve(p[nom_peigne(DUPONT_H)], 42), JAUNE),
+        (leve(duponts(DUPONT_H), 50), NOIR), (leve(pico(), 58), VERT), (leve(p['couvercle'], 70), BLEU)]
     rendu(ecl, os.path.join(DOCS, 'support_eclate.png'), 20, -62,
           'Éclaté : taquets, façade, corps, peigne, connecteurs, Pico, couvercle', (10, 11))
 
@@ -411,7 +436,7 @@ def vues(p):
     y = RANGEES / 2 * (1 if USB_A_DROITE else -1)
     garde = pave(-60, y, -40, 60, y + 60, 60)
     coupe = [(trimesh.boolean.intersection([m, garde], engine='manifold'), c) for m, c in
-             tout + [(p['peigne'], JAUNE), (duponts(), NOIR), (fils(-4, Z_DUPONT, *utiles), '#d06fc0')]
+             tout + [(p[nom_peigne(DUPONT_H)], JAUNE), (duponts(DUPONT_H), NOIR), (fils(-4, z_dupont(DUPONT_H), *utiles), '#d06fc0')]
              + [(t, JAUNE) for t in tqs]]
     coupe = [(m, c) for m, c in coupe if not m.is_empty]
     rendu(coupe, os.path.join(DOCS, 'support_coupe.png'), 8, -90,
@@ -419,7 +444,10 @@ def vues(p):
 
 
 def main():
-    p = dict(corps=corps(), peigne=peigne(), couvercle=couvercle(), taquet=taquet(), gabarit=gabarit())
+    if not 0 < DUPONT_H <= DUPONT_MAX:
+        sys.exit('DUPONT_H doit rester sous DUPONT_MAX, que le corps accepte.')
+    p = dict(corps=corps(), couvercle=couvercle(), taquet=taquet(), gabarit=gabarit())
+    p.update({nom_peigne(h): peigne(h) for h in LONGUEURS})
     bon = controles(p)
     if not bon:
         sys.exit('Rien n\'est exporte.')

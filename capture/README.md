@@ -124,6 +124,6 @@ Dépendances Python : `numpy`, `Pillow`, `pyserial` et `tkinter`. `sonde.sh` dem
 | 2 · Capture | ✅ 26/09/2026 — 108 233 images en 30 minutes, sans une erreur |
 | 3 · Émission réseau | ✅ 26/09/2026 — le jeu s'affiche sur le PC |
 | 4 · Latence et robustesse | ✅ 26/09/2026 — émission pipelinée, reconnexion WiFi automatique |
-| 5 · Intégration : boîtier, antenne, alimentation définitive | en cours : [support imprimé](materiel/support/README.md) dessiné le 27/12/2026, à mesurer et à imprimer |
+| 5 · Intégration : boîtier, antenne, alimentation définitive | en cours : [support imprimé](materiel/support/README.md) dessiné sur les mesures du 29/12/2026, prototype à imprimer |
 
 Le détail des mesures est dans le [journal du firmware](firmware/sniffer/JOURNAL.md).
