@@ -1,5 +1,6 @@
 /**
- * Banc de coexistence — un faux écran pour le sniffer (test R2)
+ * Banc de coexistence - un faux écran pour le sniffer (R2) ou la fausse Game
+ * Boy (R4)
  *
  * Le sniffer, compilé en point d'accès (option POINT_ACCES du module
  * capture), émet le réseau image et envoie une copie de chaque tranche PXL1
@@ -22,6 +23,7 @@
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 
+#include "images.hpp"
 #include "outils.hpp"
 #include "pxl1.h"
 #include "radio.hpp"
@@ -38,27 +40,13 @@
 namespace {
 
 constexpr const banc::Reseau &R = banc::RESEAUX[BANC_IMAGE];
-constexpr uint32_t GEL_US = 50'000;
-constexpr uint32_t PERIODE_IMAGE_US = BANC_IMAGE_PERIODE_NS / 1000;
 
 udp_pcb *pcb = nullptr;
 reglages::Reglages reg{};
 ip_addr_t sniffer{};
 
-struct Comptes {
-    uint32_t paquets, ctrl, rejets, completes, incompletes, doublons, trous50, accuses;
-    uint32_t trou_max_us, ecart_max_us; /* sur la dernière seconde */
-};
-Comptes cpt{};
-
-/* L'image en cours de réassemblage : offsets reçus, octets, taille connue à
- * la dernière tranche. */
-bool amorce = false, soldee = true, vue = false;
-uint16_t image = 0;
-uint16_t offsets[16];
-uint8_t nb_offsets = 0;
-uint32_t octets = 0, total = 0;
-uint32_t t_complete = 0, t_paquet = 0;
+images::Suivi suivi;
+uint32_t nb_ctrl = 0, nb_rejets = 0, nb_accuses = 0;
 
 void signaler() {
     pxl1_entete e{};
@@ -68,85 +56,28 @@ void signaler() {
     radio::envoyer(pcb, sniffer, PXL1_PORT, &e, PXL1_ENTETE, nullptr, 0, PXL1_ENTETE);
 }
 
-void nouvelle_image(uint16_t id) {
-    if (!soldee)
-        cpt.incompletes++;
-    /* Des numéros sautés : des images entières n'ont rien livré. */
-    const uint16_t saut = (uint16_t)(id - image);
-    if (amorce && saut > 1 && saut < 0x8000)
-        cpt.incompletes += saut - 1u;
-    image = id;
-    nb_offsets = 0;
-    octets = 0;
-    total = 0;
-    soldee = false;
-}
-
 void sur_paquet(void *, udp_pcb *, pbuf *p, const ip_addr_t *source, u16_t port) {
     if (p == nullptr)
         return;
     pxl1_entete e;
     if (p->tot_len < PXL1_ENTETE || pbuf_copy_partial(p, &e, PXL1_ENTETE, 0) != PXL1_ENTETE ||
         e.magic != PXL1_MAGIC) {
-        cpt.rejets++;
+        nb_rejets++;
         pbuf_free(p);
         return;
     }
-    const uint32_t t = time_us_32();
     if (e.type == PXL1_TYPE_CTRL) {
-        cpt.ctrl++;
+        nb_ctrl++;
     } else if (e.type == PXL1_TYPE_FRAME) {
-        cpt.paquets++;
-        if (t_paquet && t - t_paquet > cpt.trou_max_us)
-            cpt.trou_max_us = t - t_paquet;
-        t_paquet = t;
-        if (!amorce) {
-            amorce = true;
-            image = e.frame_id;
-            soldee = true; /* la première image est prise en route */
-        }
-        const int16_t ecart = (int16_t)(e.frame_id - image);
-        if (ecart < 0) {
-            cpt.doublons++;
-        } else {
-            if (ecart > 0)
-                nouvelle_image(e.frame_id);
-            bool deja = false;
-            for (uint8_t i = 0; i < nb_offsets; ++i)
-                deja |= offsets[i] == e.offset;
-            const uint32_t lg = p->tot_len - PXL1_ENTETE;
-            if (deja) {
-                cpt.doublons++;
-            } else if (!soldee) {
-                if (nb_offsets < 16)
-                    offsets[nb_offsets++] = e.offset;
-                octets += lg;
-                if (e.flags & PXL1_FLAG_DERNIERE)
-                    total = e.offset + lg;
-                if (total && octets == total) {
-                    soldee = true;
-                    cpt.completes++;
-                    if (vue) {
-                        const uint32_t dt = t - t_complete;
-                        if (dt > GEL_US)
-                            cpt.trous50++;
-                        const uint32_t ec = dt > PERIODE_IMAGE_US ? dt - PERIODE_IMAGE_US
-                                                                  : PERIODE_IMAGE_US - dt;
-                        if (ec > cpt.ecart_max_us)
-                            cpt.ecart_max_us = ec;
-                    }
-                    vue = true;
-                    t_complete = t;
-                    /* L'accusé de la tête : PXL1, type PING, même numéro. */
-                    pxl1_entete a{};
-                    a.magic = PXL1_MAGIC;
-                    a.type = PXL1_TYPE_PING;
-                    a.frame_id = e.frame_id;
-                    if (radio::envoyer(pcb, *source, port, &a, PXL1_ENTETE, nullptr, 0,
-                                       PXL1_ENTETE))
-                        cpt.accuses++;
-                }
-            }
+        if (suivi.tranche(e.frame_id, e.offset, p->tot_len - PXL1_ENTETE,
+                          e.flags & PXL1_FLAG_DERNIERE, time_us_32())) {
+            /* L'accusé de la tête : PXL1, type PING, même numéro. */
+            pxl1_entete a{};
+            a.magic = PXL1_MAGIC;
+            a.type = PXL1_TYPE_PING;
+            a.frame_id = e.frame_id;
+            if (radio::envoyer(pcb, *source, port, &a, PXL1_ENTETE, nullptr, 0, PXL1_ENTETE))
+                nb_accuses++;
         }
     }
     pbuf_free(p);
@@ -155,19 +86,21 @@ void sur_paquet(void *, udp_pcb *, pbuf *p, const ip_addr_t *source, u16_t port)
 void imprimer() {
     static char l[512];
     cyw43_arch_lwip_begin();
-    const Comptes c = cpt;
-    cpt.trou_max_us = 0;
-    cpt.ecart_max_us = 0;
+    const images::Comptes c = suivi.cpt;
+    suivi.cpt.trou_max_us = 0;
+    suivi.cpt.ecart_max_us = 0;
     cyw43_arch_lwip_end();
     std::snprintf(l, sizeof(l),
                   "BNC role=faux_ecran res=image t=%lu num=%u rssi=%d reco=%lu lien=%d "
                   "paquets=%lu ctrl=%lu rejets=%lu completes=%lu incompletes=%lu doublons=%lu "
-                  "trous50=%lu acc=%lu trou_max_us=%lu ecart_max_us=%lu",
+                  "trous50=%lu gel_ms=%lu gel_max_ms=%lu acc=%lu trou_max_us=%lu ecart_max_us=%lu",
                   (unsigned long)to_ms_since_boot(get_absolute_time()), reg.numero,
                   radio::rssi(), (unsigned long)radio::reconnexions(), radio::pret() ? 1 : 0,
-                  (unsigned long)c.paquets, (unsigned long)c.ctrl, (unsigned long)c.rejets,
+                  (unsigned long)c.paquets, (unsigned long)nb_ctrl, (unsigned long)nb_rejets,
                   (unsigned long)c.completes, (unsigned long)c.incompletes,
-                  (unsigned long)c.doublons, (unsigned long)c.trous50, (unsigned long)c.accuses,
+                  (unsigned long)c.doublons, (unsigned long)c.trous50,
+                  (unsigned long)c.gel_total_ms, (unsigned long)c.gel_max_ms,
+                  (unsigned long)nb_accuses,
                   (unsigned long)c.trou_max_us, (unsigned long)c.ecart_max_us);
     printf("%s\n", l);
 }
@@ -190,10 +123,8 @@ void commandes() {
         reglages::ecrire_et_redemarrer(r);
     } else if (!std::strcmp(l, "r")) {
         cyw43_arch_lwip_begin();
-        cpt = Comptes{};
-        amorce = false;
-        soldee = true;
-        vue = false;
+        suivi.zero();
+        nb_ctrl = nb_rejets = nb_accuses = 0;
         cyw43_arch_lwip_end();
         printf("BNC role=faux_ecran res=image evenement=remise_a_zero\n");
     } else if (!std::strcmp(l, "s")) {

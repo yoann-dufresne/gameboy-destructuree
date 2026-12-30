@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Le central - Game Boy déstructurée</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --fond:#f4f4f1; --carte:#fff; --texte:#1c1c1a; --doux:#66665f; --trait:#d9d9d2;
+          --vert:#1f8a4c; --orange:#b86e00; --gris:#9a9a92; --rouge:#b3261e; --accent:#2b59c3; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fond:#151513; --carte:#1f1f1c; --texte:#ececE6; --doux:#a3a39a; --trait:#383833;
+            --vert:#4cc27d; --orange:#f0a83c; --gris:#77776f; --rouge:#ff8a80; --accent:#8fb0ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--fond); color:var(--texte);
+         font:15px/1.45 system-ui, "Segoe UI", sans-serif; }
+  main { max-width:1000px; margin:0 auto; }
+  h1 { font-size:20px; margin:0; } h2 { font-size:16px; margin:24px 0 8px; }
+  .doux { color:var(--doux); font-size:13px; }
+  .cartes { display:grid; gap:12px; grid-template-columns:repeat(auto-fill, minmax(290px, 1fr)); }
+  .carte { background:var(--carte); border:1px solid var(--trait); border-radius:10px; padding:12px; }
+  .carte > div { margin-top:6px; }
+  .carte .titre { margin-top:0; display:flex; align-items:center; gap:8px; }
+  .titre strong { flex:1; overflow-wrap:anywhere; }
+  .point { width:11px; height:11px; border-radius:50%; background:var(--gris); flex:none; }
+  .lie .point, .allume .point { background:var(--vert); }
+  .attente .point { background:var(--orange); }
+  .eteint { opacity:.72; }
+  .situation { font-weight:600; }
+  button, select { font:inherit; color:inherit; background:var(--carte);
+                   border:1px solid var(--trait); border-radius:6px; padding:3px 9px; }
+  button { cursor:pointer; } button:hover { border-color:var(--accent); }
+  select { max-width:100%; }
+  .ordre { border-left:3px solid var(--orange); padding-left:8px; }
+  .alerte { color:var(--rouge); }
+  .bandeau { border:1px solid var(--rouge); color:var(--rouge); border-radius:8px;
+             padding:8px 12px; margin-top:12px; }
+  [hidden] { display:none !important; }
+  #message { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:2;
+             background:var(--carte); border:2px solid var(--rouge); border-radius:8px;
+             padding:8px 14px; max-width:92vw; }
+  #journal { list-style:none; padding:0; margin:0; font-size:13px; max-height:260px; overflow:auto; }
+  #journal li { border-bottom:1px solid var(--trait); padding:3px 0; }
+  #simulation { border:2px dashed var(--accent); border-radius:10px; padding:0 12px 12px;
+                margin-top:24px; }
+  .ligne { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:6px 0;
+           border-bottom:1px solid var(--trait); }
+  .ligne .nom { width:230px; font-weight:600; } .ligne .realite { flex:1; min-width:200px; }
+  .ligne button { width:92px; }
+  #portees label { display:inline-block; margin:4px 16px 4px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Game Boy déstructurée - le central</h1>
+  <div class="doux" id="entete">connexion...</div>
+  <div class="bandeau" id="muet" hidden>Le central ne répond pas. Ce qui est affiché est figé.</div>
+  <div class="bandeau" id="eteint" hidden>Central éteint (simulation) : rallume-le en bas de page.</div>
+
+  <h2>Écrans</h2>
+  <div class="cartes" id="ecrans"></div>
+  <div class="doux" id="sans-ecran" hidden>Aucun écran vu pour le moment.</div>
+
+  <h2>Game Boy</h2>
+  <div class="cartes" id="consoles"></div>
+  <div class="doux" id="sans-console" hidden>Aucune Game Boy vue pour le moment.</div>
+
+  <section id="simulation" hidden>
+    <h2>Banc d'essai : les appareils simulés</h2>
+    <div class="doux">Cette partie n'existe que dans la simulation. Elle montre ce que font
+      vraiment les appareils, que le central soit allumé ou non.</div>
+    <div id="sim-appareils"></div>
+    <div class="ligne">
+      <span class="nom">Paquets perdus</span>
+      <input type="range" id="perte" min="0" max="50" step="5" aria-label="paquets perdus">
+      <span id="perte-texte"></span>
+    </div>
+    <div style="padding-top:8px"><strong>Mettre hors de portée</strong></div>
+    <div id="portees"></div>
+  </section>
+
+  <h2>Journal</h2>
+  <ul id="journal"></ul>
+</main>
+<div id="message" role="alert" hidden></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+
+function el(genre, classe, texte) {
+  const e = document.createElement(genre);
+  if (classe) e.className = classe;
+  if (texte !== undefined) e.textContent = texte;
+  return e;
+}
+/* Ne toucher au DOM que si le texte change : un menu ouvert le reste. */
+function ecrire(e, texte) {
+  if (e.textContent !== texte) e.textContent = texte;
+  e.hidden = texte === "";
+}
+
+let minuterie = null;
+function signaler(texte) {
+  ecrire($("message"), texte);
+  clearTimeout(minuterie);
+  minuterie = setTimeout(() => ecrire($("message"), ""), 6000);
+}
+
+async function demander(chemin, corps) {
+  try {
+    const r = await fetch(chemin, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(corps)});
+    if (!r.ok) signaler("Refusé : " + (await r.json()).erreur);
+  } catch (e) {
+    signaler("Le central ne répond pas.");
+  }
+  await rafraichir();
+}
+
+function signal(rssi) {
+  if (rssi === null) return "signal : -";
+  const avis = rssi > -55 ? "bon" : rssi > -70 ? "correct" : "faible";
+  return "signal : " + rssi + " dBm (" + avis + ")";
+}
+
+/* Des cartes gardées d'une fois sur l'autre, une par appareil. */
+function placer(boite, cartes, liste, creer, remplir) {
+  const vus = new Set();
+  liste.forEach((a, rang) => {
+    let c = cartes.get(a.id);
+    if (!c) { c = creer(a.id); cartes.set(a.id, c); }
+    remplir(c, a);
+    if (boite.children[rang] !== c.racine) boite.insertBefore(c.racine, boite.children[rang] || null);
+    vus.add(a.id);
+  });
+  for (const [id, c] of cartes)
+    if (!vus.has(id)) { c.racine.remove(); cartes.delete(id); }
+}
+
+function carte(id, lignes) {
+  const c = {racine: el("div", "carte"), donnees: null};
+  c.racine.dataset.id = id;
+  const titre = el("div", "titre");
+  c.nom = el("strong");
+  const renommer = el("button", "", "Renommer");
+  renommer.onclick = () => {
+    const nom = prompt("Nom de cet appareil (vide : nom par défaut)", c.donnees.nom);
+    if (nom !== null) demander("/api/nom", {id: id, nom: nom});
+  };
+  titre.append(el("span", "point"), c.nom, renommer);
+  c.racine.append(titre);
+  for (const nom of lignes) { c[nom] = el("div"); c.racine.append(c[nom]); }
+  c.retirer = el("button", "", "Retirer de la liste");
+  c.retirer.onclick = () => demander("/api/retirer", {id: id});
+  const bas = el("div"); bas.append(c.retirer); c.racine.append(bas);
+  return c;
+}
+
+function commun(c, a, situation) {
+  c.donnees = a;
+  c.racine.className = "carte " + situation;
+  ecrire(c.nom, a.affiche);
+  c.retirer.parentElement.hidden = a.present;
+}
+
+/* ---- les écrans ---------------------------------------------------------- */
+
+const cartesEcrans = new Map();
+
+function creerEcran(id) {
+  const c = carte(id, ["situation", "choix", "ordre", "probleme", "radio", "images", "cumul", "infos"]);
+  c.situation.className = "situation";
+  c.probleme.className = "alerte";
+  c.cumul.className = c.infos.className = "doux";
+  c.menu = el("select");
+  c.menu.onchange = () => {
+    demander("/api/choix", {ecran: id, console: c.menu.value || null});
+    c.menu.blur();
+  };
+  c.menu.onblur = () => { c.signature = ""; };
+  const etiquette = el("label", "", "Game Boy : ");
+  etiquette.append(c.menu);
+  c.choix.append(etiquette);
+  c.ordre.className = "ordre";
+  c.ordreTexte = el("div");
+  const annuler = el("button", "", "Annuler l'ordre");
+  annuler.onclick = () => demander("/api/annuler", {ecran: id});
+  c.ordre.append(c.ordreTexte, annuler);
+  return c;
+}
+
+function remplirEcran(c, a, consoles) {
+  commun(c, a, a.situation);
+  const paire = a.console_nom;
+  let situation = "Éteint" + (paire ? " (appairé à " + paire + ")" : "");
+  if (a.situation === "lie") situation = "Allumé, relié à " + paire;
+  else if (a.situation === "attente")
+    situation = paire ? "En attente : cherche " + paire : "En attente : sans Game Boy";
+  else if (a.situation === "allume") situation = "Allumé";
+  ecrire(c.situation, situation);
+
+  const voulu = (a.ordre ? a.ordre.console : a.console) || "";
+  const options = [["", "aucune", false]];
+  for (const g of consoles) {
+    const refus = a.refus[g.id];
+    const texte = g.affiche + " (" + g.ecrans.length + "/" + g.places + ")"
+      + (g.present ? "" : ", éteinte") + (refus ? " - complète" : "");
+    options.push([g.id, texte, Boolean(refus) && g.id !== voulu]);
+  }
+  if (voulu && !consoles.some(g => g.id === voulu))
+    options.push([voulu, (a.ordre ? a.ordre.console_nom : paire) + " (retirée)", false]);
+  const signature = JSON.stringify([options, voulu]);
+  if (signature !== c.signature && document.activeElement !== c.menu) {
+    c.signature = signature;
+    c.menu.replaceChildren(...options.map(([valeur, texte, interdit]) => {
+      const o = el("option", "", texte);
+      o.value = valeur;
+      o.disabled = interdit;
+      return o;
+    }));
+    c.menu.value = voulu;
+  }
+  c.menu.disabled = !a.paire_connue;
+
+  c.ordre.hidden = !a.ordre;
+  if (a.ordre) {
+    const quoi = a.ordre.console ? "passer à " + a.ordre.console_nom : "oublier sa Game Boy";
+    const ou = !a.present ? "l'écran est éteint ou injoignable : il partira à son retour"
+      : "envoyé, pas encore confirmé";
+    ecrire(c.ordreTexte, "Ordre " + a.ordre.numero + " en attente : " + quoi + " (" + ou + ")");
+  }
+  ecrire(c.probleme, a.probleme);
+  ecrire(c.radio, a.present ? signal(a.rssi) : "");
+  ecrire(c.images, a.cadence === null ? ""
+    : "images : " + a.cadence + " reçues/s, " + a.pertes + " perdues/s");
+  const total = a.recues_total + a.perdues_total;
+  ecrire(c.cumul, total === 0 ? ""
+    : "depuis le démarrage du central : " + a.recues_total + " reçues, " + a.perdues_total
+      + " perdues (" + (100 * a.perdues_total / total).toFixed(1) + " %)");
+  const via = consoles.find(g => g.id === a.via);
+  const chemin = !a.present ? "" : a.via ? "vu à travers " + (via ? via.affiche : "sa Game Boy")
+    : "vu en direct";
+  ecrire(c.infos, ["n° " + a.court, chemin, a.firmware].filter(Boolean).join(" - "));
+}
+
+/* ---- les Game Boy -------------------------------------------------------- */
+
+const cartesConsoles = new Map();
+
+function creerConsole(id) {
+  const c = carte(id, ["situation", "servis", "radio", "images", "infos"]);
+  c.situation.className = "situation";
+  c.infos.className = "doux";
+  return c;
+}
+
+function remplirConsole(c, a, ecrans) {
+  commun(c, a, a.present ? "allume" : "eteint");
+  ecrire(c.situation, a.present ? "Allumée" : "Éteinte");
+  const noms = a.ecrans.map(i => {
+    const e = ecrans.find(x => x.id === i);
+    if (!e) return "?";
+    const part = e.ordre && e.ordre.console !== a.id;
+    const arrive = e.ordre && e.ordre.console === a.id && e.console !== a.id;
+    return e.affiche + (part ? " (doit partir)" : arrive ? " (attendu)" : "");
+  });
+  ecrire(c.servis, "écrans " + a.ecrans.length + "/" + a.places
+    + (noms.length ? " : " + noms.join(", ") : "")
+    + (a.relies === null ? "" : " - " + a.relies + " relié(s) en ce moment"));
+  ecrire(c.radio, a.present ? signal(a.rssi) + ", canal " + a.canal : "");
+  ecrire(c.images, a.cadence === null ? "" : "images : " + a.cadence + " émises/s");
+  ecrire(c.infos, ["n° " + a.court, "réseau gb-image-" + a.court, a.firmware]
+    .filter(Boolean).join(" - "));
+}
+
+/* ---- le banc d'essai ----------------------------------------------------- */
+
+const lignesSim = new Map(), casesPortee = new Map();
+
+function simulation(s) {
+  $("simulation").hidden = !s;
+  if (!s) return;
+  for (const a of s.appareils) {
+    let l = lignesSim.get(a.cle);
+    if (!l) {
+      l = {racine: el("div", "ligne"), nom: el("span", "nom"), bouton: el("button"),
+           realite: el("span", "realite doux")};
+      l.racine.dataset.cle = a.cle;
+      l.bouton.onclick = () =>
+        demander("/api/simulation", {action: "allumer", cle: a.cle, oui: !l.allume});
+      l.racine.append(l.nom, l.bouton, l.realite);
+      $("sim-appareils").append(l.racine);
+      lignesSim.set(a.cle, l);
+    }
+    l.allume = a.allume;
+    ecrire(l.nom, a.libelle);
+    ecrire(l.bouton, a.allume ? "Éteindre" : "Allumer");
+    l.realite.textContent = a.realite;
+  }
+  for (const p of s.portees) {
+    const cle = p.a + " " + p.b;
+    let c = casesPortee.get(cle);
+    if (!c) {
+      c = el("input");
+      c.type = "checkbox";
+      c.onchange = () => demander("/api/simulation",
+        {action: "portee", a: p.a, b: p.b, coupee: c.checked});
+      const l = el("label");
+      l.append(c, " " + p.libelle);
+      $("portees").append(l);
+      casesPortee.set(cle, c);
+    }
+    c.checked = p.coupee;
+  }
+  if (document.activeElement !== $("perte")) $("perte").value = Math.round(100 * s.perte);
+  ecrire($("perte-texte"), Math.round(100 * s.perte) + " %");
+}
+$("perte").onchange = () => {
+  demander("/api/simulation", {action: "perte", taux: Number($("perte").value) / 100});
+  $("perte").blur();
+};
+
+/* ---- la boucle ----------------------------------------------------------- */
+
+function montrer(d) {
+  $("eteint").hidden = !d.central_eteint;
+  const v = d.vue || {consoles: [], ecrans: [], central: "-"};
+  const allumes = [...v.ecrans, ...v.consoles].filter(a => a.present).length;
+  ecrire($("entete"), "central " + v.central + " - UDP " + d.port_udp + " - "
+    + allumes + " appareil(s) allumé(s) sur " + (v.ecrans.length + v.consoles.length));
+  placer($("ecrans"), cartesEcrans, v.ecrans, creerEcran, (c, a) => remplirEcran(c, a, v.consoles));
+  placer($("consoles"), cartesConsoles, v.consoles, creerConsole,
+         (c, a) => remplirConsole(c, a, v.ecrans));
+  $("sans-ecran").hidden = v.ecrans.length > 0 || d.central_eteint;
+  $("sans-console").hidden = v.consoles.length > 0 || d.central_eteint;
+  simulation(d.simulation);
+  const lignes = d.journal.slice(-40).reverse().map(j => j.heure + "  " + j.texte);
+  if ($("journal").dataset.tete !== JSON.stringify(lignes.slice(0, 2))) {
+    $("journal").dataset.tete = JSON.stringify(lignes.slice(0, 2));
+    $("journal").replaceChildren(...lignes.map(t => el("li", "", t)));
+  }
+}
+
+let demandes = 0, affichee = 0;
+async function rafraichir() {
+  const rang = ++demandes;
+  try {
+    const d = await (await fetch("/api/etat", {signal: AbortSignal.timeout(4000)})).json();
+    if (rang < affichee) return;   // une réponse plus récente est déjà là
+    affichee = rang;
+    $("muet").hidden = true;
+    montrer(d);
+  } catch (e) {
+    $("muet").hidden = false;
+  }
+}
+
+async function tourner() {
+  await rafraichir();
+  setTimeout(tourner, 1000);
+}
+tourner();
+</script>
+</body>
+</html>

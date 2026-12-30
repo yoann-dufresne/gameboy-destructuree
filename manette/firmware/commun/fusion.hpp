@@ -2,7 +2,7 @@
  * Comment l'injecteur combine plusieurs manettes.
  *
  * Jusqu'à 4 manettes peuvent rejoindre le réseau des manettes (décision de
- * Yoann, 11/10/2026, reseau.md §8). Ce fichier isole les règles qui les
+ * Yoann, 11/10/2026, reseau.md §9). Ce fichier isole les règles qui les
  * combinent, pour qu'elles se changent ici et nulle part ailleurs. Avec une
  * seule manette, elles redonnent exactement celles du plan (§4) :
  *

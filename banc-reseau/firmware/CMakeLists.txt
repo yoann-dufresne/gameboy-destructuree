@@ -69,6 +69,20 @@ banc_radio(banc_client_manettes  radio/client.cpp      BANC_RESEAU=2)
 banc_radio(banc_client_cartouche radio/client.cpp      BANC_RESEAU=3)
 banc_radio(banc_faux_ecran       radio/faux_ecran.cpp)
 
+# ─────────────────────────────────────────────── R4 : deux liaisons à la fois
+set(PAI1 ${CMAKE_CURRENT_LIST_DIR}/../../appairage/commun)
+function(banc_r4 nom source)
+    banc_radio(${nom} ${source})
+    target_sources(${nom} PRIVATE ${COMMUN}/station.cpp ${COMMUN}/memoire.cpp)
+    target_include_directories(${nom} PRIVATE ${PAI1} ${CMAKE_CURRENT_LIST_DIR}/radio)
+    set_source_files_properties(${COMMUN}/station.cpp ${COMMUN}/memoire.cpp
+        PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+    target_link_libraries(${nom} PRIVATE pico_unique_id hardware_watchdog)
+endfunction()
+
+banc_r4(banc_fausse_gb           radio/fausse_gb.cpp)
+banc_r4(banc_ecran_paires        radio/ecran_paires.cpp)
+
 # ─────────────────────────────────────────────── R3 : le bus de la console
 function(banc_bus nom source)
     add_executable(${nom} ${source} ${COMMUN}/outils.cpp)
